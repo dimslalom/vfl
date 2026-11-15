@@ -16,6 +16,7 @@ const MAX_BED_LEVEL = 0.18; // Sits quietly under UI sounds
 let context = null;
 let filter = null;
 let gain = null;
+let duckGain = null;
 let currentVideo = null;
 let mediaSource = null;
 let on = readEnabled();
@@ -55,9 +56,11 @@ function audio() {
 
     gain = context.createGain();
     gain.gain.value = 0;
+    duckGain = context.createGain();
+    duckGain.gain.value = 1;
 
     filter.connect(gain);
-    gain.connect(context.destination);
+    gain.connect(duckGain).connect(context.destination);
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
@@ -151,6 +154,17 @@ let snapshot = { on, volume };
 function read() {
   if (snapshot.on !== on || snapshot.volume !== volume) snapshot = { on, volume };
   return snapshot;
+}
+
+/** Briefly dip the ambient bed under a loud cue, then recover smoothly. */
+export function duckAmbient(depth = 0.25, hold = 0.08, release = 0.45) {
+  if (!duckGain || !context || !on) return;
+  const now = context.currentTime;
+  const target = Math.min(1, Math.max(0.05, depth));
+  duckGain.gain.cancelScheduledValues(now);
+  duckGain.gain.setValueAtTime(Math.max(0.05, duckGain.gain.value), now);
+  duckGain.gain.exponentialRampToValueAtTime(target, now + 0.012);
+  duckGain.gain.setTargetAtTime(1, now + 0.012 + hold, Math.max(0.02, release / 4));
 }
 
 /** Hook for UI components to read and react to ambient audio settings. */

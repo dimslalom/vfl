@@ -25,7 +25,8 @@ import {
 import { mulberry32 } from '../../shared/src/engine/perfectRun.js';
 import { assetPath } from '../../shared/src/lib/utils.js';
 import { playUiSound } from '../lib/uiSound.js';
-import { playGlassShatter, playLaneWin } from '../lib/sfx';
+import { playGlassShatter, playLaneWin, playSuspenseCharge } from '../lib/sfx';
+import { duckMusic } from '../lib/music.js';
 import { playEvoSound, playSkillSound as skillSound } from '../lib/evoSfx';
 import { STAT_LABELS_FULL } from '../../shared/src/data/statFields.js';
 import { disposeChip, makeChip, printChip, THICK } from '../chip3d/ChipStack.js';
@@ -167,10 +168,15 @@ export default class TableStage {
     this.hot = null;
     this.dirty = true;
     this.mark = () => { this.dirty = true; };
+    this.camShake = 0;
+    this.camPunch = 0;
+    this.sunFlash = 0;
+    this.hitstopTimer = null;
     this.tick = (time, deltaMs) => {
       const dt = Math.min(0.05, (deltaMs || 16) / 1000);
       this.step(dt);
       this.stepSkills(dt);
+      this.stepCameraImpact(dt);
       if (this.arena?.root.visible && this.arena.animated && !this.reducedMotion) {
         this.arena.update(dt);
         this.dirty = true;
@@ -1114,6 +1120,8 @@ export default class TableStage {
     if (result.lanes.length === 3 && result.lanes.every(lane => lane.winner === 'you')) {
       this.timeline.call(() => {
         triggerFlawlessSweepFx(this.lanes, { reducedMotion: this.reducedMotion, onUpdate: this.mark });
+        this.impactCamera({ shake: 0.22, punch: 1.0, flash: 0.85, hitstop: 0.06 });
+        duckMusic(0.25, 0.15, 0.6);
         playUiSound('flawless');
       }, null, '+=0.25');
       this.timeline.to({}, { duration: this.reducedMotion ? 0.2 : 0.65 });
@@ -1137,6 +1145,7 @@ export default class TableStage {
             const card = this.cards.find(c => c.side === side && c.card.player === step.label);
             if (card && motion) riftSink(this.board, card, { deep: true, ...fx });
             this.cards.find(c => c.side === other && this.laneOf(c) === lane && hasSkill(c.card, 'phase'))?.fx?.burst();
+            this.impactCamera({ shake: 0.07, punch: 0.35, flash: 0.25 });
             playEvoSound('phase_rift', lane);
           } else if (step.key === 'player') {
             // The card attacks the bar as its number lands.
@@ -1179,6 +1188,7 @@ export default class TableStage {
             const source = e && this.cards.find(c => c.side === e.side && this.laneOf(c) === e.fromLane && hasSkill(c.card, 'combustion'));
             const target = e && this.cards.find(c => c.side === side && c.card.id === e.card.id);
             if (source && target && motion) flare(this.board, source.group.position, target, fx);
+            this.impactCamera({ shake: 0.07, punch: 0.35, flash: 0.25 });
             playEvoSound('combustion_flare', lane);
           } else if (step.key === 'surge') {
             // One storm per lane: the bolt hits this side; the striker's own cards here take a branch.
@@ -1189,6 +1199,7 @@ export default class TableStage {
               const foes = this.cards.filter(c => c.side !== e.side && this.laneOf(c) === lane);
               const allies = this.cards.filter(c => c.side === e.side && this.laneOf(c) === lane);
               if (source && motion) chainLightning(this.board, source.group.position, foes, allies, fx);
+              this.impactCamera({ shake: 0.07, punch: 0.35, flash: 0.25 });
               playEvoSound('surge_chain', lane);
             }
           } else if (step.key === 'ascendance' && step.op === '-') {
@@ -1210,6 +1221,7 @@ export default class TableStage {
               chip.breaking = true;
               lockShatter(this.board, { from: lock?.group.position ?? chip.group.position, chip, color: parseInt(CHIP_BODY[chip.info.tier].slice(1), 16), ...fx });
             }
+            this.impactCamera({ shake: 0.07, punch: 0.35, flash: 0.25 });
             playUiSound('skill_aura');
           } else if (step.key === 'disrespect') {
             // No Respect: the other side's chip cuts this side's best card.
@@ -1232,15 +1244,25 @@ export default class TableStage {
     };
     scoreSide(laneResult.theirs.steps, 'them');
     scoreSide(laneResult.mine.steps, 'you');
+    const margin = Math.abs(laneResult.mine.total - laneResult.theirs.total);
+    const top = Math.max(1, laneResult.mine.total, laneResult.theirs.total);
+    const closeLane = !this.reducedMotion && (margin <= 12 || margin / top <= 0.15);
+    if (closeLane) {
+      tl.call(() => {
+        playSuspenseCharge({ duration: 0.34, fromFreq: 190, toFreq: 520, peak: 0.06 });
+        this.impactCamera({ punch: 0.45 });
+      }, null, '+=0.12');
+    }
     tl.call(() => {
       this.shown[lane].verdict = laneResult.winner;
       this.applyLaneVerdict(lane, laneResult.winner, false);
+      this.impactCamera({ shake: 0.14, punch: 0.75, flash: laneResult.winner === 'you' ? 0.55 : 0.35, hitstop: 0.05 });
       playUiSound(laneResult.winner === 'you' ? 'lane_win' : 'lane_loss', lane);
       // A lost lane breaks like glass; a won lane charges and rings out.
       if (laneResult.winner === 'them') playGlassShatter(lane);
       else if (laneResult.winner === 'you') playLaneWin(lane);
       this.mark();
-    }, null, '+=0.2');
+    }, null, closeLane ? '+=0.35' : '+=0.2');
     tl.to({}, { duration: 0.3 });
   }
 
@@ -1263,7 +1285,11 @@ export default class TableStage {
   }
 
   skip() {
-    if (this.phase === 'resolve' && this.timeline) this.timeline.progress(1);
+    this.clearCameraImpact();
+    if (this.phase === 'resolve' && this.timeline) {
+      if (this.timeline.paused()) this.timeline.resume();
+      this.timeline.progress(1);
+    }
   }
 
   /**
@@ -1716,12 +1742,59 @@ export default class TableStage {
     const dist = d * (1 + DROP_HEIGHT * t);
     const yaw = DROP_YAW * t;
     const flat = Math.cos(pitch) * dist;
-    this.camera.position.set(target.x + Math.sin(yaw) * flat, target.y + Math.sin(pitch) * dist, target.z + Math.cos(yaw) * flat);
+    const sx = this.camShake > 1e-4 ? (Math.random() - 0.5) * this.camShake : 0;
+    const sy = this.camShake > 1e-4 ? (Math.random() - 0.5) * this.camShake : 0;
+    this.camera.position.set(target.x + Math.sin(yaw) * flat + sx, target.y + Math.sin(pitch) * dist + sy, target.z + Math.cos(yaw) * flat);
     this.camera.lookAt(target);
+    this.camera.fov = FOV - (this.camPunch || 0) * 2.2;
     this.camera.near = Math.max(0.5, dist * 0.5);
     this.camera.far = dist * 2 + 20;
     this.camera.updateProjectionMatrix();
     this.mark();
+  }
+
+  impactCamera({ shake = 0, punch = 0, flash = 0, hitstop = 0 } = {}) {
+    if (this.reducedMotion) return;
+    this.camShake = Math.max(this.camShake, shake);
+    this.camPunch = Math.max(this.camPunch, punch);
+    this.sunFlash = Math.max(this.sunFlash, flash);
+    if (hitstop > 0 && this.timeline && !this.timeline.paused()) {
+      this.timeline.pause();
+      clearTimeout(this.hitstopTimer);
+      this.hitstopTimer = setTimeout(() => {
+        this.hitstopTimer = null;
+        if (this.alive && this.phase === 'resolve') this.timeline?.resume();
+      }, hitstop * 1000);
+    }
+    this.mark();
+  }
+
+  stepCameraImpact(dt) {
+    if (this.camShake <= 1e-4 && this.camPunch <= 1e-4 && this.sunFlash <= 1e-4) return;
+    if (this.camShake > 1e-4) {
+      this.camShake *= Math.pow(0.86, dt * 60);
+      if (this.camShake <= 1e-4) this.camShake = 0;
+    }
+    if (this.camPunch > 1e-4) {
+      this.camPunch *= Math.pow(0.84, dt * 60);
+      if (this.camPunch <= 1e-4) this.camPunch = 0;
+    }
+    if (this.sunFlash > 1e-4) {
+      this.sunFlash *= Math.pow(0.82, dt * 60);
+      if (this.sunFlash <= 1e-4) this.sunFlash = 0;
+    }
+    if (this.sun) this.sun.intensity = 1.5 + this.sunFlash;
+    this.placeCamera();
+  }
+
+  clearCameraImpact() {
+    clearTimeout(this.hitstopTimer);
+    this.hitstopTimer = null;
+    this.camShake = 0;
+    this.camPunch = 0;
+    this.sunFlash = 0;
+    if (this.sun) this.sun.intensity = 1.5;
+    this.placeCamera();
   }
 
   /** Raise the camera now, so the next deal lowers it into place (the match intro). */
@@ -1967,6 +2040,8 @@ export default class TableStage {
 
   destroy() {
     this.alive = false;
+    clearTimeout(this.hitstopTimer);
+    this.hitstopTimer = null;
     gsap.killTweensOf(this);
     if (this.arena) gsap.killTweensOf(this.arena.root.position);
     this.arena?.dispose();

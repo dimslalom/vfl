@@ -19,6 +19,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { assetPath } from '../../shared/src/lib/utils';
 import { playUiSound } from '../lib/uiSound.js';
+import { playSuspenseCharge } from '../lib/sfx.js';
+import { duckAmbient } from '../lib/ambientAudio.js';
 import { packArt } from './packArt';
 import { HALF_H, HALF_W, TEAR_Y, curlStrip, openMouth } from './packTear';
 
@@ -259,8 +261,11 @@ export default class PackScene {
 
   tearState() {
     // phase: closed, tearing (partly torn), free (strip off), open (cards out)
-    this.torn = { phase: 'closed', progress: 0, dir: 0, pull: 0, radius: 0.1, roll: 1.3, lift: 0.04, flutter: 0, open: 0, lean: 0 };
+    this.torn = { phase: 'closed', progress: 0, dir: 0, pull: 0, radius: 0.1, roll: 1.3, lift: 0.04, flutter: 0, open: 0, lean: 0, charged: false };
     this.flight = null;
+    this.camShake = 0;
+    this.camPunch = 0;
+    this.hitstop = 0;
   }
 
   setupTear() {
@@ -342,7 +347,12 @@ export default class PackScene {
     const next = Math.min(1, Math.max(t.progress, progress));
     if (Math.floor(next * 8) > Math.floor(t.progress * 8)) {
       playUiSound('rattle', Math.floor(next * 8));   // the foil crackles as it goes
-      this.kick(-0.25, t.dir * 0.35);
+      const edge = 1 + next * 0.8;
+      this.kick(-0.25 * edge, t.dir * 0.35 * edge);
+    }
+    if (next >= 0.75 && !t.charged) {
+      t.charged = true;
+      playSuspenseCharge({ duration: 0.28, fromFreq: 220, toFreq: 620, peak: 0.06 });
     }
     t.progress = next;
     t.pull = Math.min(1, Math.max(0, pull));
@@ -372,7 +382,13 @@ export default class PackScene {
     const t = this.torn;
     t.phase = 'free';
     playUiSound('pack_open');
+    duckAmbient(0.2, 0.1, 0.5);
     this.kick(-1.4, t.dir * 0.9);   // the pack jolts as the strip lets go
+    if (!this.reducedMotion) {
+      this.hitstop = 0.055;
+      this.camShake = 0.035;
+      this.camPunch = 1.0;
+    }
     this.bendStrip(0);
     // Pivot about the strip's own middle, wherever the curl left it.
     const { geometry } = this.stripMeshes[0];
@@ -442,6 +458,14 @@ export default class PackScene {
     this.auto = false;
     this.drag = null;
     this.tearState();
+    if (this.camera) {
+      this.camera.position.x = 0;
+      this.camera.position.y = 0;
+      if (this.camera.fov !== FOV) {
+        this.camera.fov = FOV;
+        this.camera.updateProjectionMatrix();
+      }
+    }
     for (const mesh of [...this.stripMeshes, ...this.bodyMeshes]) {
       mesh.geometry.attributes.position.array.set(mesh.userData.base);
       mesh.geometry.attributes.normal.array.set(mesh.userData.normals);
@@ -581,6 +605,7 @@ export default class PackScene {
     const t = this.torn;
     const s = this.shake;
     return !!(s.x || s.vx || s.z || s.vz) || (this.flight && this.strip.visible && !this.flight.held && t.flutter > 0)
+      || this.camShake > 1e-4 || this.camPunch > 1e-4 || this.hitstop > 0
       || this.tweens.some(tween => tween.isActive());
   }
 
@@ -602,13 +627,39 @@ export default class PackScene {
     this.tilt.lerp(this.target, ease);
     this.flip += (this.flipTarget - this.flip) * ease;
     if (this.pack) {
-      this.stepTear(dt, started);
+      if (this.hitstop > 0) {
+        this.hitstop = Math.max(0, this.hitstop - dt);
+      } else {
+        this.stepTear(dt, started);
+      }
       const { lean } = this.torn;
       // Opened, the pack tips back a touch so you look into it.
       this.pack.rotation.set(this.tilt.y * MAX_TILT_X + this.shake.x * 0.05 - lean * 0.22, this.tilt.x * MAX_TILT_Y + this.flip, this.shake.z * 0.04);
       this.pack.position.y = -lean * 0.08;
       // The key light swings the other way, so the glint slides across the foil.
       this.key.position.set(-this.tilt.x * 3 + 1.5, this.tilt.y * 2 + 2.5, 3);
+    }
+    if (this.camera) {
+      if (this.camShake > 1e-4) {
+        this.camera.position.x = (Math.random() - 0.5) * this.camShake;
+        this.camera.position.y = (Math.random() - 0.5) * this.camShake;
+        this.camShake *= Math.pow(0.86, dt * 60);
+        if (this.camShake <= 1e-4) {
+          this.camShake = 0;
+          this.camera.position.x = 0;
+          this.camera.position.y = 0;
+        }
+      }
+      if (this.camPunch > 1e-4) {
+        this.camera.fov = FOV - this.camPunch * 2.4;
+        this.camera.updateProjectionMatrix();
+        this.camPunch *= Math.pow(0.84, dt * 60);
+        if (this.camPunch <= 1e-4) {
+          this.camPunch = 0;
+          this.camera.fov = FOV;
+          this.camera.updateProjectionMatrix();
+        }
+      }
     }
     this.renderer.render(this.scene, this.camera);
     this.stats.ms = performance.now() - started;

@@ -6,6 +6,9 @@
 
 import { playUiSound } from '../../shared/src/lib/gameAudio.js';
 import { playSample } from './samples.js';
+import { duckMusic } from './music.js';
+
+const HEAVY_EVO_CUES = new Set(['surge_chain', 'combustion_flare', 'phase_rift', 'timewarp_rewind']);
 
 // Tuned to the live cues' level (their impacts peak around 0.2 after the bus).
 const EVO_GAIN = 0.24;
@@ -377,6 +380,7 @@ export function hasEvoSound(key) {
 export function playEvoSound(key, seed = 0) {
   const cue = CUES[key];
   if (!cue) return;
+  if (HEAVY_EVO_CUES.has(key)) duckMusic(0.55, 0.05, 0.35);
   // The SuperCollider render (scripts/sfx/evo.scd) when it's loaded; the live synth below otherwise.
   if (playSample(key, { gain: EVO_GAIN, detune: 0.025 })) return;
   const ctx = audio();

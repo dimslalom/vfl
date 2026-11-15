@@ -2,6 +2,9 @@
 // which lives in the cards-val repo). Same approach: Web Audio, no sound files.
 // The context is made on first use, which is always after the player has tapped.
 
+import { duckMusic } from './music.js';
+import { duckAmbient } from './ambientAudio.js';
+
 let context = null;
 let bus = null;
 let noise = null;
@@ -75,6 +78,8 @@ function ping(ctx, at, { freq, peak, decay, pan = 0 }) {
 export function playGlassShatter(seed = 0) {
   const ctx = audio();
   if (!ctx) return;
+  duckMusic(0.35, 0.08, 0.45);
+  duckAmbient(0.25, 0.08, 0.45);
   const t = ctx.currentTime + 0.01;
   let state = (seed * 2654435761 + 1) >>> 0;
   const rand = () => {
@@ -141,6 +146,8 @@ function bell(ctx, at, { freq, peak, decay, pan = 0 }) {
 export function playLaneWin(seed = 0) {
   const ctx = audio();
   if (!ctx) return;
+  duckMusic(0.35, 0.08, 0.45);
+  duckAmbient(0.25, 0.08, 0.45);
   const t = ctx.currentTime + 0.01;
   const root = 523.25 * 2 ** ((seed % 3) * 2 / 12); // C5, D5, E5
 
@@ -171,4 +178,54 @@ export function playLaneWin(seed = 0) {
   for (let i = 0; i < 4; i += 1) {
     ping(ctx, hit + 0.12 + i * 0.06, { freq: root * 4 * [1, 1.5, 1.26, 2][i], peak: 0.025, decay: 0.18, pan: (i % 2 ? 1 : -1) * 0.5 });
   }
+}
+
+/**
+ * Rising suspense charge: an exponential pitch sweep modulated by an LFO
+ * over filtered noise, used right before a tear snap or a close lane verdict.
+ */
+export function playSuspenseCharge({
+  duration = 0.35,
+  fromFreq = 180,
+  toFreq = 540,
+  lfoRate = 8.5,
+  lfoDepth = 18,
+  peak = 0.08,
+} = {}) {
+  const ctx = audio();
+  if (!ctx) return;
+  const t = ctx.currentTime + 0.01;
+
+  const carrier = ctx.createOscillator();
+  carrier.type = 'triangle';
+  carrier.frequency.setValueAtTime(fromFreq, t);
+  carrier.frequency.exponentialRampToValueAtTime(toFreq, t + duration);
+
+  const lfo = ctx.createOscillator();
+  lfo.type = 'sine';
+  lfo.frequency.setValueAtTime(lfoRate, t);
+  const lfoGain = ctx.createGain();
+  lfoGain.gain.setValueAtTime(lfoDepth, t);
+  lfo.connect(lfoGain).connect(carrier.frequency);
+
+  const gain = ctx.createGain();
+  envelope(ctx, gain, t, peak, duration * 0.72, duration * 0.28);
+  carrier.connect(gain).connect(bus);
+
+  const hiss = ctx.createBufferSource();
+  hiss.buffer = noise;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.Q.value = 1.6;
+  bp.frequency.setValueAtTime(fromFreq * 2.2, t);
+  bp.frequency.exponentialRampToValueAtTime(toFreq * 3.2, t + duration);
+  const hissGain = ctx.createGain();
+  envelope(ctx, hissGain, t, peak * 0.55, duration * 0.75, duration * 0.25);
+  hiss.connect(bp).connect(hissGain).connect(bus);
+
+  carrier.start(t);
+  lfo.start(t);
+  hiss.start(t, Math.random() * 0.4, duration + 0.05);
+  carrier.stop(t + duration + 0.04);
+  lfo.stop(t + duration + 0.04);
 }

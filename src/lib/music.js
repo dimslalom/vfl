@@ -23,6 +23,7 @@ export const DROP_AT = 18;
 
 let context = null;
 let gain = null;
+let duckGain = null;
 let buffer = null;
 let loading = null;
 let source = null;
@@ -50,7 +51,9 @@ function audio() {
     context = new AudioContext();
     gain = context.createGain();
     gain.gain.value = 0;
-    gain.connect(context.destination);
+    duckGain = context.createGain();
+    duckGain.gain.value = 1;
+    gain.connect(duckGain).connect(context.destination);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) context.suspend().catch(() => null);
       else if (mode !== 'off') context.resume().catch(() => null);
@@ -156,6 +159,17 @@ let snapshot = { on, volume };
 function read() {
   if (snapshot.on !== on || snapshot.volume !== volume) snapshot = { on, volume };
   return snapshot;
+}
+
+/** Briefly dip the music under a loud cue, then recover smoothly. */
+export function duckMusic(depth = 0.35, hold = 0.08, release = 0.45) {
+  if (!duckGain || !context || mode === 'off' || !on) return;
+  const now = context.currentTime;
+  const target = Math.min(1, Math.max(0.05, depth));
+  duckGain.gain.cancelScheduledValues(now);
+  duckGain.gain.setValueAtTime(Math.max(0.05, duckGain.gain.value), now);
+  duckGain.gain.exponentialRampToValueAtTime(target, now + 0.012);
+  duckGain.gain.setTargetAtTime(1, now + 0.012 + hold, Math.max(0.02, release / 4));
 }
 
 /** { on, volume } for the settings controls. */
